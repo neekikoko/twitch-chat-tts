@@ -97,6 +97,49 @@ async function fetchBroadcasterId() {
   broadcasterId.value = data.data[0].id;
 }
 
+async function testVoiceVox() {
+  try {
+    const text = "Hello, this is a VoiceVox test";
+
+    const speaker = "3";
+
+    const queryRes = await fetch(
+        `http://127.0.0.1:50021/audio_query?text=${encodeURIComponent(text)}&speaker=${speaker}`,
+        { method: "POST" }
+    );
+
+    if (!queryRes.ok) {
+      throw new Error("audio_query failed");
+    }
+
+    const query = await queryRes.json();
+
+    const synthRes = await fetch(
+        `http://127.0.0.1:50021/synthesis?speaker=${speaker}`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify(query),
+        }
+    );
+
+    if (!synthRes.ok) {
+      throw new Error("synthesis failed");
+    }
+
+    const audioBlob = await synthRes.blob();
+    const audioUrl = URL.createObjectURL(audioBlob);
+
+    const audio = new Audio(audioUrl);
+    audio.play();
+
+  } catch (err) {
+    console.error("VoiceVox error:", err);
+  }
+}
+
 onMounted(() => {
   const saved = localStorage.getItem("app-config");
 
@@ -177,6 +220,10 @@ watch([channelName, clientId, clientSecret, oauthToken, broadcasterId], () => {
         </form>
       </div>
     </div>
+
+    <button @click="testVoiceVox">
+      voicevox test
+    </button>
   </main>
 </template>
 
