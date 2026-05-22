@@ -5,11 +5,121 @@ import { start, cancel, onUrl, onInvalidUrl } from '@fabianlars/tauri-plugin-oau
 import "./assets/main.css";
 import {openUrl} from "@tauri-apps/plugin-opener";
 
+let ws: WebSocket | null = null;
+
 const channelName = ref<string>("");
 const clientId = ref<string>("");
 const clientSecret = ref<string>("");
 const oauthToken = ref<string>("");
 const broadcasterId = ref<string>("");
+
+async function startChatListener() {
+  if (!oauthToken.value || !broadcasterId.value) {
+    console.error("Missing OAuth token or broadcaster ID");
+    return;
+  }
+
+  ws = new WebSocket("wss://eventsub.wss.twitch.tv/ws");
+
+  ws.onopen = () => {
+    console.log("Connected to Twitch EventSub WebSocket");
+  };
+
+  ws.onmessage = async (event) => {
+    const msg = JSON.parse(event.data);
+
+    // 1. Session welcome message → register subscription
+    if (msg.metadata?.message_type === "session_welcome") {
+      const sessionId = msg.payload.session.id;
+
+      await subscribeToChat(sessionId);
+    }
+
+    // 2. Incoming event
+    if (msg.metadata?.message_type === "notification") {
+      const event = msg.payload.event;
+
+      const text = event?.message?.text;
+      const username = event?.chatter_user_name;
+
+      if (!text) return;
+
+      console.log(`${username}: ${text}`);
+
+      handleChatCommand(text);
+    }
+  };
+}
+
+async function subscribeToChat(sessionId: string) {
+  const res = await fetch("https://api.twitch.tv/helix/eventsub/subscriptions", {
+    method: "POST",
+    headers: {
+      "Authorization": `Bearer ${oauthToken.value}`,
+      "Client-Id": clientId.value,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      type: "channel.chat.message",
+      version: "1",
+      condition: {
+        broadcaster_user_id: broadcasterId.value,
+        user_id: broadcasterId.value
+      },
+      transport: {
+        method: "websocket",
+        session_id: sessionId
+      }
+    }),
+  });
+
+  const data = await res.json();
+
+  console.log("EVENTSUB RESPONSE:", JSON.stringify(data, null, 2));
+
+  if (!res.ok) {
+    console.error("SUBSCRIPTION FAILED:", data);
+  }
+}
+
+async function handleChatCommand(text: string) {
+  if (!text.startsWith("!say ")) return;
+
+  const message = text.replace("!say ", "").trim();
+  if (!message) return;
+
+  await speakWithVoiceVox(message);
+}
+
+async function speakWithVoiceVox(text: string) {
+  try {
+    const speaker = "3";
+
+    const queryRes = await fetch(
+        `http://127.0.0.1:50021/audio_query?text=${encodeURIComponent(text)}&speaker=${speaker}`,
+        { method: "POST" }
+    );
+
+    const query = await queryRes.json();
+
+    const synthRes = await fetch(
+        `http://127.0.0.1:50021/synthesis?speaker=${speaker}`,
+        {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(query),
+        }
+    );
+
+    const audioBlob = await synthRes.blob();
+    const audioUrl = URL.createObjectURL(audioBlob);
+
+    const audio = new Audio(audioUrl);
+    audio.play();
+  } catch (err) {
+    console.error("VoiceVox error:", err);
+  }
+}
 
 async function oauth() {
   try {
@@ -20,7 +130,8 @@ async function oauth() {
 
     const scope = [
       "chat:read",
-      "channel:read:redemptions"
+      "channel:read:redemptions",
+      "user:read:chat"
     ].join(" ");
 
     const url =
@@ -152,6 +263,10 @@ onMounted(() => {
   clientSecret.value = data.clientSecret || "";
   oauthToken.value = data.oauthToken || "";
   broadcasterId.value = data.broadcasterId || "";
+
+  if (oauthToken.value && broadcasterId.value && clientId.value) {
+    startChatListener();
+  }
 });
 
 watch([channelName, clientId, clientSecret, oauthToken, broadcasterId], () => {
@@ -170,7 +285,7 @@ watch([channelName, clientId, clientSecret, oauthToken, broadcasterId], () => {
     <div class="flex flex-col items-center">
       <h1 class="text-3xl mb-5">Neeki Twitch Chat TTS</h1>
 
-      <div class="">
+      <div class="border-2 p-3 rounded border-neutral-600 mb-2">
         <h2 class="text-2xl">Setup</h2>
 
         <div>
@@ -219,11 +334,21 @@ watch([channelName, clientId, clientSecret, oauthToken, broadcasterId], () => {
           <input class="bg-neutral-200 text-neutral-900 mb-1 rounded" id="broadcaster-id-input" v-model="broadcasterId" placeholder="Broadcaster ID" />
         </form>
       </div>
+
+      <div class="border-2 p-3 rounded border-neutral-600 mb-2">
+        <h2 class="text-2xl">Configuration</h2>
+      </div>
+
+      <div class="border-2 p-3 rounded border-neutral-600 mb-2">
+        <h2 class="text-2xl">Testing</h2>
+
+        <button @click="testVoiceVox">
+          voicevox test
+        </button>
+      </div>
     </div>
 
-    <button @click="testVoiceVox">
-      voicevox test
-    </button>
+
   </main>
 </template>
 
